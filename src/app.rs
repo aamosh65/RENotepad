@@ -1069,6 +1069,14 @@ impl App {
         true
     }
 
+    /// Ctrl+Backspace: delete the word (or selection) before the caret.
+    fn delete_word_back(&mut self) {
+        let (s, e) = self.sel();
+        if let Some(ed) = lines::delete_word_back(&self.doc().shadow, s, e) {
+            self.apply_edit(ed);
+        }
+    }
+
     /// Replace a range and select the result, as one undo step.
     fn apply_edit(&mut self, ed: lines::Edit) {
         self.doc_mut().hist.seal();
@@ -2884,6 +2892,10 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 // Plain Delete as a step right and a Backspace: with word wrap on,
                 // the control's Delete wraps to the end of the text (85 ms on 500 KB).
                 WM_KEYDOWN if wparam == VK_DELETE as usize && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0 && a.fast_delete() => return 0,
+                WM_CHAR if wparam == 0x7F => {
+                    a.delete_word_back();
+                    return 0;
+                }
                 WM_CHAR if wparam == 9 && !SUPPRESS.with(|f| f.get()) && a.tab_key(GetKeyState(VK_SHIFT as i32) < 0) => return 0,
                 WM_CHAR if wparam >= 32 && !(0xD800..0xE000).contains(&wparam) => {
                     let (s, e) = a.sel();
@@ -2998,6 +3010,8 @@ unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPARAM, lparam:
             theme::apply_dialog(dlg);
             dialogs::center_on_owner(dlg);
             let edit = GetDlgItem(dlg, IDC_FIND_TEXT as i32);
+            dialogs::subclass_ctrl_backspace(edit);
+            dialogs::subclass_ctrl_backspace(rep);
             SetFocus(edit);
             SendMessageW(edit, EM_SETSEL, 0, -1);
             0 // focus set by hand

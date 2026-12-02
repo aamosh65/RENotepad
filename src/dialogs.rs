@@ -2,10 +2,12 @@
 //! themed dark (comdlg's can't be). Message boxes, Go to line and About are
 //! Windows 11 content dialogs (`content_dialog`).
 
-use crate::{theme, wide};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use crate::{lines, theme, wide};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const BUTTON: u16 = 0x0080;
@@ -174,6 +176,31 @@ pub fn get_text(hwnd: HWND) -> String {
 pub fn set_text(hwnd: HWND, s: &str) {
     let w = wide(s);
     unsafe { SetWindowTextW(hwnd, w.as_ptr()) };
+}
+
+/// Subclass a standard `EDIT` control so `Ctrl+Backspace` (`WM_CHAR` `0x7F`)
+/// deletes the preceding word instead of inserting a missing-glyph box.
+pub unsafe fn subclass_ctrl_backspace(edit: HWND) {
+    if !edit.is_null() {
+        SetWindowSubclass(edit, Some(ctrl_backspace_subclass), 1, 0);
+    }
+}
+
+unsafe extern "system" fn ctrl_backspace_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_CHAR && wparam == 0x7F {
+        let (mut s, mut e) = (0u32, 0u32);
+        SendMessageW(hwnd, EM_GETSEL, &mut s as *mut u32 as usize, &mut e as *mut u32 as isize);
+        let n = GetWindowTextLengthW(hwnd).max(0) as usize;
+        let mut buf = vec![0u16; n + 1];
+        let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), (n + 1) as i32).max(0) as usize;
+        if let Some(ed) = lines::delete_word_back(&buf[..got], s as usize, e as usize) {
+            let empty = [0u16; 1];
+            SendMessageW(hwnd, EM_SETSEL, ed.start, ed.end as isize);
+            SendMessageW(hwnd, EM_REPLACESEL, 1, empty.as_ptr() as isize);
+        }
+        return 0;
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 // ---------------------------------------------------------------- Windows 11 dialogs

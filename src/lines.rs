@@ -219,6 +219,70 @@ pub fn match_bracket(t: &[u16], caret: usize) -> Option<(usize, usize)> {
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CharKind {
+    Space,
+    Word,
+    Punct,
+}
+
+fn char_kind(c: u16) -> CharKind {
+    if c == SPACE || c == TAB {
+        return CharKind::Space;
+    }
+    if c < 128 {
+        if c == b'_' as u16 || (c as u8).is_ascii_alphanumeric() {
+            CharKind::Word
+        } else {
+            CharKind::Punct
+        }
+    } else if (0xD800..0xE000).contains(&c) {
+        CharKind::Word
+    } else if let Some(ch) = char::from_u32(c as u32) {
+        if ch.is_whitespace() {
+            CharKind::Space
+        } else if ch.is_alphanumeric() {
+            CharKind::Word
+        } else {
+            CharKind::Punct
+        }
+    } else {
+        CharKind::Punct
+    }
+}
+
+/// Delete the word (or selection) before the caret, matching Windows Notepad's
+/// `Ctrl+Backspace`: skips trailing horizontal spaces, then deletes the
+/// preceding word or punctuation run, stopping at line breaks.
+pub fn delete_word_back(t: &[u16], s: usize, e: usize) -> Option<Edit> {
+    let (s, e) = (s.min(t.len()), e.min(t.len()));
+    let (s, e) = if s <= e { (s, e) } else { (e, s) };
+    if s != e {
+        return Some(Edit { start: s, end: e, with: Vec::new(), sel: (s, s) });
+    }
+    if s == 0 {
+        return None;
+    }
+    if is_break(t[s - 1]) {
+        let mut i = s - 1;
+        if t[i] == 10 && i > 0 && t[i - 1] == 13 {
+            i -= 1;
+        }
+        return Some(Edit { start: i, end: s, with: Vec::new(), sel: (i, i) });
+    }
+    let mut i = s;
+    while i > 0 && !is_break(t[i - 1]) && char_kind(t[i - 1]) == CharKind::Space {
+        i -= 1;
+    }
+    if i > 0 && !is_break(t[i - 1]) {
+        let kind = char_kind(t[i - 1]);
+        while i > 0 && !is_break(t[i - 1]) && char_kind(t[i - 1]) == kind {
+            i -= 1;
+        }
+    }
+    Some(Edit { start: i, end: s, with: Vec::new(), sel: (i, i) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,5 +382,49 @@ mod tests {
         assert_eq!(match_bracket(&t, 14), Some((13, 6))); // after "]"
         assert_eq!(match_bracket(&t, 3), None);
         assert_eq!(match_bracket(&w("(()"), 0), None);
+    }
+
+    #[test]
+    fn delete_word_back_deletes_word_and_trailing_spaces() {
+        let t = "hello world   ";
+        let e = delete_word_back(&w(t), t.len(), t.len()).unwrap();
+        assert_eq!(run(t, &e), "hello ");
+        assert_eq!(e.sel, (6, 6));
+    }
+
+    #[test]
+    fn delete_word_back_stops_at_punctuation_and_keeps_underscores() {
+        let t = "foo.bar_baz";
+        let e = delete_word_back(&w(t), 11, 11).unwrap();
+        assert_eq!(run(t, &e), "foo.");
+        assert_eq!(e.sel, (4, 4));
+        let e = delete_word_back(&w("foo."), 4, 4).unwrap();
+        assert_eq!(run("foo.", &e), "foo");
+        assert_eq!(e.sel, (3, 3));
+        let e = delete_word_back(&w("foo"), 3, 3).unwrap();
+        assert_eq!(run("foo", &e), "");
+        assert_eq!(e.sel, (0, 0));
+    }
+
+    #[test]
+    fn delete_word_back_respects_line_breaks_and_selections() {
+        assert_eq!(delete_word_back(&w("abc"), 0, 0), None);
+        let t = "hello\r\n   ";
+        let e = delete_word_back(&w(t), t.len(), t.len()).unwrap();
+        assert_eq!(run(t, &e), "hello\r\n");
+        let e = delete_word_back(&w("hello\r\n"), 7, 7).unwrap();
+        assert_eq!(run("hello\r\n", &e), "hello");
+        let e = delete_word_back(&w("hello world"), 6, 11).unwrap();
+        assert_eq!(run("hello world", &e), "hello ");
+        assert_eq!(e.sel, (6, 6));
+    }
+
+    #[test]
+    fn delete_word_back_keeps_surrogate_pairs_intact() {
+        let t = "hi 😀!";
+        let u = w(t);
+        let e = delete_word_back(&u, u.len() - 1, u.len() - 1).unwrap();
+        assert_eq!(run(t, &e), "hi !");
+        assert_eq!(e.sel, (3, 3));
     }
 }
